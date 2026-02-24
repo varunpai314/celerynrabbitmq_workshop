@@ -1,0 +1,7 @@
+django==4.2.*
+celery==5.3.*
+redis==5.0.*                  # result backend
+django-cors-headers==4.3.*
+gunicorn==21.*
+python-decouple==3.8          # reads .env cleanly
+flower==2.0.*                 # monitoring tool for celery

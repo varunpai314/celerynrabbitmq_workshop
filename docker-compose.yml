@@ -1,0 +1,97 @@
+# workshop/docker-compose.yml
+services:
+
+  # ── Redis ──────────────────────────────────────────────────────────────────
+  # Stores Celery task results. Flutter polls Django, Django reads from here.
+  # Replacing Memcached — Redis is more reliable and feature-rich.
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: always
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── RabbitMQ ────────────────────────────────────────────────────────────────
+  # The message broker. Django pushes tasks here; Celery workers pull from here.
+  rabbitmq:
+    image: rabbitmq:3.12-management
+    container_name: rabbitmq
+    restart: always
+    ports:
+      - "5672:5672"       # AMQP — used internally by Django & Celery
+      - "15672:15672"     # Management UI — only for your eyes, not exposed publicly
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # ── Django ──────────────────────────────────────────────────────────────────
+  # Gunicorn with 4 workers — handles ~50-100 concurrent HTTP requests easily
+  # since actual work is offloaded to Celery.
+  django:
+    build: ./backend
+    container_name: django
+    restart: always
+    env_file:
+      - ./backend/.env          # reads your real .env (not .env.example)
+    ports:
+      - "8000:8000"             # exposed to public — Flutter talks here
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  # ── Celery Worker ───────────────────────────────────────────────────────────
+  # concurrency=8 means 8 tasks run in parallel per worker container.
+  # For 50-100 users this is very comfortable — each task is mostly sleep/IO.
+  # You can scale this: docker compose up --scale worker=2
+  worker:
+    build: ./backend
+    container_name: celery_worker
+    restart: always
+    command: >
+      celery -A docanalyser worker
+        --loglevel=info
+        --concurrency=8
+    env_file:
+      - ./backend/.env
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  # ── Flower ──────────────────────────────────────────────────────────────────
+  # Your live monitoring dashboard — share this on screen in GMeet.
+  # Port 5555 — DO NOT expose this publicly (no auth by default).
+  # You'll view it locally via SSH tunnel (we'll set that up next step).
+  flower:
+    build: ./backend
+    container_name: flower
+    restart: always
+    command: >
+      celery -A docanalyser
+        --broker=amqp://guest:guest@rabbitmq:5672//
+        flower
+        --port=5555
+        --url_prefix=flower
+        --broker_api=http://guest:guest@rabbitmq:15672/api/
+        --auto_refresh=True
+        --refresh_interval=2000
+    env_file:
+      - ./backend/.env
+    ports:
+      - "5555:5555"
+    depends_on:
+      - rabbitmq
+      - worker
